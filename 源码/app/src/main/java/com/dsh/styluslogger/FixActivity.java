@@ -315,7 +315,7 @@ public final class FixActivity extends Activity {
         statusCard.setText("正在应用新参数，请稍等…");
         final String bin = RootShell.quote(binaryPath());
         final String dir = RootShell.quote(RUN_DIR);
-        final String killOrphanGetevent = "pkill -9 -f '[g]etevent -lt /dev/input/event' >/dev/null 2>&1; "
+        final String killOrphanGetevent = "pkill -9 -x getevent >/dev/null 2>&1; "
                 + "rm -f " + RawInputCapture.PID_FILE + " >/dev/null 2>&1; ";
         final String command = killOrphanGetevent
                 + bin + " --stop --run-dir " + dir + " >/dev/null 2>&1; "
@@ -348,7 +348,7 @@ public final class FixActivity extends Activity {
         if (applying) return;
         applying = true;
         setBusy(true);
-        final String command = "pkill -9 -f '[g]etevent -lt /dev/input/event' >/dev/null 2>&1; "
+        final String command = "pkill -9 -x getevent >/dev/null 2>&1; "
                 + "rm -f " + RawInputCapture.PID_FILE + " >/dev/null 2>&1; "
                 + RootShell.quote(binaryPath()) + " --stop --run-dir " + RootShell.quote(RUN_DIR)
                 + "; sleep 0.3; " + statusCommand();
