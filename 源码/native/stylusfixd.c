@@ -370,6 +370,7 @@ struct raw_state {
     int y;
     int tilt_x;
     int tilt_y;
+    int brake;
 };
 
 struct runtime {
@@ -380,6 +381,7 @@ struct runtime {
     int streak;
     int max_x;
     int max_y;
+    bool has_brake;
     bool edge_bypass;
     bool raw_digi;
     bool virtual_digi;
@@ -396,6 +398,7 @@ static void update_raw_from_event(struct raw_state *s, const struct input_event 
         case ABS_Y: s->y = ev->value; break;
         case ABS_TILT_X: s->tilt_x = ev->value; break;
         case ABS_TILT_Y: s->tilt_y = ev->value; break;
+        case ABS_BRAKE: s->brake = ev->value; break;
         default: break;
     }
 }
@@ -454,7 +457,7 @@ static int forward_frame(int ufd, const struct input_event *frame, int count,
     return ufd_write_event(ufd, EV_SYN, SYN_REPORT, 0);
 }
 
-static int emit_synthetic_release(int ufd)
+static int emit_synthetic_release(int ufd, bool has_brake)
 {
     int r = 0;
     r |= ufd_write_event(ufd, EV_KEY, BTN_TOUCH, 0);
@@ -463,6 +466,7 @@ static int emit_synthetic_release(int ufd)
     r |= ufd_write_event(ufd, EV_ABS, ABS_Y, 0);
     r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_X, 0);
     r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_Y, 0);
+    if (has_brake) r |= ufd_write_event(ufd, EV_ABS, ABS_BRAKE, 0);
     r |= ufd_write_event(ufd, EV_ABS, ABS_DISTANCE, 0);
     r |= ufd_write_event(ufd, EV_KEY, BTN_DIGI, 0);
     r |= ufd_write_event(ufd, EV_SYN, SYN_REPORT, 0);
@@ -470,7 +474,7 @@ static int emit_synthetic_release(int ufd)
     return r == 0 ? 0 : -1;
 }
 
-static int emit_synthetic_hover_release(int ufd, const struct raw_state *s)
+static int emit_synthetic_hover_release(int ufd, const struct raw_state *s, bool has_brake)
 {
     int r = 0;
     r |= ufd_write_event(ufd, EV_KEY, BTN_DIGI, 1);
@@ -480,13 +484,14 @@ static int emit_synthetic_hover_release(int ufd, const struct raw_state *s)
     r |= ufd_write_event(ufd, EV_ABS, ABS_Y, s->y);
     r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_X, s->tilt_x);
     r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_Y, s->tilt_y);
+    if (has_brake) r |= ufd_write_event(ufd, EV_ABS, ABS_BRAKE, s->brake);
     r |= ufd_write_event(ufd, EV_ABS, ABS_DISTANCE, 1);
     r |= ufd_write_event(ufd, EV_SYN, SYN_REPORT, 0);
     g_cnt.synthetic_events++;
     return r == 0 ? 0 : -1;
 }
 
-static int emit_synthetic_hover_move(int ufd, const struct raw_state *s)
+static int emit_synthetic_hover_move(int ufd, const struct raw_state *s, bool has_brake)
 {
     int r = 0;
     r |= ufd_write_event(ufd, EV_KEY, BTN_DIGI, 1);
@@ -494,13 +499,14 @@ static int emit_synthetic_hover_move(int ufd, const struct raw_state *s)
     r |= ufd_write_event(ufd, EV_ABS, ABS_Y, s->y);
     r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_X, s->tilt_x);
     r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_Y, s->tilt_y);
+    if (has_brake) r |= ufd_write_event(ufd, EV_ABS, ABS_BRAKE, s->brake);
     r |= ufd_write_event(ufd, EV_ABS, ABS_DISTANCE, 1);
     r |= ufd_write_event(ufd, EV_ABS, ABS_PRESSURE, 0);
     r |= ufd_write_event(ufd, EV_SYN, SYN_REPORT, 0);
     return r == 0 ? 0 : -1;
 }
 
-static int emit_synthetic_down(int ufd, const struct raw_state *s)
+static int emit_synthetic_down(int ufd, const struct raw_state *s, bool has_brake)
 {
     int r = 0;
     r |= ufd_write_event(ufd, EV_KEY, BTN_DIGI, 1);
@@ -510,6 +516,7 @@ static int emit_synthetic_down(int ufd, const struct raw_state *s)
     r |= ufd_write_event(ufd, EV_ABS, ABS_PRESSURE, s->pressure);
     r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_X, s->tilt_x);
     r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_Y, s->tilt_y);
+    if (has_brake) r |= ufd_write_event(ufd, EV_ABS, ABS_BRAKE, s->brake);
     r |= ufd_write_event(ufd, EV_ABS, ABS_DISTANCE, s->distance);
     r |= ufd_write_event(ufd, EV_SYN, SYN_REPORT, 0);
     g_cnt.synthetic_events++;
@@ -550,7 +557,7 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
                     rt->raw.pressure <= g_opt.enter_max) {
                     // Hover-entry phantom touch: keep reporting hover only
                     // until real contact (distance=0 and pressure > enter_max).
-                    rc = emit_synthetic_hover_move(rt->ufd, &rt->raw);
+                    rc = emit_synthetic_hover_move(rt->ufd, &rt->raw, rt->has_brake);
                     rt->virtual_digi = true;
                     rt->virtual_down = false;
                     rt->state = ST_ENTRY_WAIT;
@@ -579,23 +586,23 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
                 g_cnt.releases++;
                 g_cnt.frames_dropped++;
                 if (!rt->raw_digi) {
-                    rc = emit_synthetic_release(rt->ufd);
+                    rc = emit_synthetic_release(rt->ufd, rt->has_brake);
                     rt->virtual_digi = false;
                 } else {
-                    rc = emit_synthetic_hover_move(rt->ufd, &rt->raw);
+                    rc = emit_synthetic_hover_move(rt->ufd, &rt->raw, rt->has_brake);
                     rt->virtual_digi = true;
                 }
                 rt->virtual_down = false;
                 rt->state = ST_IDLE;
             } else if ((rt->raw.distance == 0 && rt->raw.pressure > g_opt.enter_max) ||
                        rt->raw.pressure >= g_opt.rearm_pressure) {
-                rc = emit_synthetic_down(rt->ufd, &rt->raw);
+                rc = emit_synthetic_down(rt->ufd, &rt->raw, rt->has_brake);
                 rt->virtual_digi = true;
                 rt->virtual_down = true;
                 g_cnt.frames_forwarded++;
                 rt->state = ST_ARMED;
             } else {
-                rc = emit_synthetic_hover_move(rt->ufd, &rt->raw);
+                rc = emit_synthetic_hover_move(rt->ufd, &rt->raw, rt->has_brake);
                 rt->virtual_digi = true;
                 g_cnt.frames_dropped++;
             }
@@ -627,7 +634,7 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
                 // The transmitter still accepts coordinates at the 1 mm hover
                 // threshold and reports pressure=1. End the contact cleanly
                 // into hover while preserving BTN_DIGI.
-                rc = emit_synthetic_hover_release(rt->ufd, &rt->raw);
+                rc = emit_synthetic_hover_release(rt->ufd, &rt->raw, rt->has_brake);
                 g_cnt.releases++;
                 g_cnt.frames_dropped++;
                 rt->state = ST_GHOST_LOCK;
@@ -645,10 +652,10 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
                 g_cnt.raw_up++;
                 g_cnt.frames_dropped++;
                 if (!rt->raw_digi) {
-                    rc = emit_synthetic_release(rt->ufd);
+                    rc = emit_synthetic_release(rt->ufd, rt->has_brake);
                     rt->virtual_digi = false;
                 } else {
-                    rc = emit_synthetic_hover_move(rt->ufd, &rt->raw);
+                    rc = emit_synthetic_hover_move(rt->ufd, &rt->raw, rt->has_brake);
                     rt->virtual_digi = true;
                 }
                 rt->state = ST_IDLE;
@@ -657,7 +664,7 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
             } else if (rt->raw.distance == 0 && rt->raw.pressure >= g_opt.rearm_pressure) {
                 rt->streak++;
                 if (rt->streak >= g_opt.confirm_frames) {
-                    rc = emit_synthetic_down(rt->ufd, &rt->raw);
+                    rc = emit_synthetic_down(rt->ufd, &rt->raw, rt->has_brake);
                     g_cnt.rearms++;
                     g_cnt.frames_forwarded++;
                     rt->state = ST_ARMED;
@@ -665,13 +672,13 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
                     rt->virtual_down = true;
                     rt->virtual_digi = true;
                 } else {
-                    rc = emit_synthetic_hover_move(rt->ufd, &rt->raw);
+                    rc = emit_synthetic_hover_move(rt->ufd, &rt->raw, rt->has_brake);
                     rt->virtual_digi = true;
                     g_cnt.frames_dropped++;
                 }
             } else {
                 rt->streak = 0;
-                rc = emit_synthetic_hover_move(rt->ufd, &rt->raw);
+                rc = emit_synthetic_hover_move(rt->ufd, &rt->raw, rt->has_brake);
                 rt->virtual_digi = true;
                 g_cnt.frames_dropped++;
             }
@@ -776,6 +783,7 @@ static int setup_devices(struct runtime *rt, struct found_device *dev)
     }
     rt->src_fd = dev->fd;
     dev->fd = -1;
+    rt->has_brake = bit_is_set(absbits, ABS_BRAKE) != 0;
     rt->raw.pressure = dev->abs_pressure.value;
     // Initial values of the remaining axes are read below through the same
     // EVIOCGABS interface. They are only relevant if a re-arm occurs.
@@ -785,6 +793,11 @@ static int setup_devices(struct runtime *rt, struct found_device *dev)
         struct input_absinfo ai;
         memset(&ai, 0, sizeof(ai));
         if (ioctl(rt->src_fd, EVIOCGABS(axes[i]), &ai) == 0) *fields[i] = ai.value;
+    }
+    if (rt->has_brake) {
+        struct input_absinfo bi;
+        memset(&bi, 0, sizeof(bi));
+        if (ioctl(rt->src_fd, EVIOCGABS(ABS_BRAKE), &bi) == 0) rt->raw.brake = bi.value;
     }
     struct input_absinfo xinfo;
     memset(&xinfo, 0, sizeof(xinfo));
@@ -822,7 +835,7 @@ static void cleanup_devices(struct runtime *rt, struct found_device *dev)
         // thinks the virtual pen is already up. This also clears a framework
         // "stylus still active" flag on ROMs that otherwise keep suppressing
         // finger edge gestures after an input device disappears.
-        (void)emit_synthetic_release(rt->ufd);
+        (void)emit_synthetic_release(rt->ufd, rt->has_brake);
         rt->virtual_down = false;
         usleep(150000);
     }
@@ -849,6 +862,11 @@ static void resync_after_dropped(struct runtime *rt)
         memset(&ai, 0, sizeof(ai));
         if (ioctl(rt->src_fd, EVIOCGABS(axes[i]), &ai) == 0) *fields[i] = ai.value;
     }
+    if (rt->has_brake) {
+        struct input_absinfo bi;
+        memset(&bi, 0, sizeof(bi));
+        if (ioctl(rt->src_fd, EVIOCGABS(ABS_BRAKE), &bi) == 0) rt->raw.brake = bi.value;
+    }
     bool real_touch = false;
     uint8_t keystate[(KEY_MAX + 8) / 8];
     memset(keystate, 0, sizeof(keystate));
@@ -859,10 +877,10 @@ static void resync_after_dropped(struct runtime *rt)
     if (!real_touch) {
         if (rt->virtual_down || (rt->virtual_digi && !rt->raw_digi)) {
             if (rt->raw_digi) {
-                (void)emit_synthetic_hover_release(rt->ufd, &rt->raw);
+                (void)emit_synthetic_hover_release(rt->ufd, &rt->raw, rt->has_brake);
                 rt->virtual_digi = true;
             } else {
-                (void)emit_synthetic_release(rt->ufd);
+                (void)emit_synthetic_release(rt->ufd, rt->has_brake);
                 rt->virtual_digi = false;
             }
         }
@@ -1019,7 +1037,7 @@ int main(int argc, char **argv)
     write_pidfile();
     snprintf(g_state_name, sizeof(g_state_name), "starting");
     write_status();
-    log_line("starting version=4 enter=%d rearm=%d confirm=%d pid=%d",
+    log_line("starting version=5 enter=%d rearm=%d confirm=%d pid=%d",
              g_opt.enter_max, g_opt.rearm_pressure, g_opt.confirm_frames, (int)getpid());
 
     struct found_device dev;

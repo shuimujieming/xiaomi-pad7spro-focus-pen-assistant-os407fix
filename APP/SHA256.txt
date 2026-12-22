@@ -1,6 +1,6 @@
-File: 焦点触控笔助手_v1.6.3_OS407修复版.apk
-SHA-256: 8187ED7DD38D6715B28C0987FF00D57D215F427E1D9B241E247E7C0402D4FF06
-Native: lib/arm64-v8a/libstylusfix.so (stylusfixd version=4)
-Native SHA-256: CD2FDA6F04B13AF520062987DBA25FB8589B13805B417469BAD6EEAB8480F0B0
-Version: 1.6.3 (OS4.0.7.0+ & getevent battery drain fix, versionCode 10)
+File: 焦点触控笔助手_v1.6.4_OS407修复版.apk
+SHA-256: E3A1F5374C13CDCABB8378182B95A56CC9E66C8212762943265434292BE68925
+Native: lib/arm64-v8a/libstylusfix.so (stylusfixd version=5)
+Native SHA-256: 8033510E49FC635E9E2D8C294B3BA52346610E22C58B3CBE2E69D21EF8D1CCC1
+Version: 1.6.4 (OS4.0.7.0+, getevent drain & ABS_BRAKE rotation sync fix, versionCode 11)
 Package: com.dsh.styluslogger
