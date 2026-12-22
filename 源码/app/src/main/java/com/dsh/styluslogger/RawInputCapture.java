@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
  */
 final class RawInputCapture {
     private static final Pattern ADD_DEVICE = Pattern.compile("/dev/input/event\\d+");
+    static final String PID_FILE = "/data/local/tmp/stylusfix/raw_getevent.pid";
 
     private final Activity activity;
     private final SessionRecorder recorder;
@@ -46,6 +47,7 @@ final class RawInputCapture {
 
     void stop() {
         stopRequested = true;
+        killTrackedGetevent();
         Process process = captureProcess;
         if (process != null) {
             try {
@@ -66,6 +68,18 @@ final class RawInputCapture {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+        killTrackedGetevent();
+    }
+
+    static void killTrackedGetevent() {
+        try {
+            RootShell.run("if [ -f " + PID_FILE + " ]; then "
+                    + "p=$(cat " + PID_FILE + " 2>/dev/null); "
+                    + "if [ -n \"$p\" ] && [ \"$(cat /proc/$p/comm 2>/dev/null)\" = \"getevent\" ]; then "
+                    + "kill -TERM \"$p\" 2>/dev/null; sleep 0.1; kill -KILL \"$p\" 2>/dev/null; "
+                    + "fi; rm -f " + PID_FILE + "; fi");
+        } catch (Throwable ignored) {
         }
     }
 
@@ -110,9 +124,12 @@ final class RawInputCapture {
                 return;
             }
 
+            killTrackedGetevent();
             status = "capturing";
             logStatus(true, "capturing", chosen.node, chosen.name, 0);
-            Process process = new ProcessBuilder("su", "-c", "exec getevent -lt " + chosen.node)
+            String captureCmd = "mkdir -p /data/local/tmp/stylusfix && echo $$ > " + PID_FILE
+                    + " && exec getevent -lt " + chosen.node;
+            Process process = new ProcessBuilder("su", "-c", captureCmd)
                     .redirectErrorStream(true).start();
             captureProcess = process;
             long count = 0L;
@@ -130,6 +147,8 @@ final class RawInputCapture {
                     if ((count & 63L) == 0) out.flush();
                 }
                 out.flush();
+            } finally {
+                killTrackedGetevent();
             }
             status = stopRequested ? "stopped" : "ended";
             logStatus(count > 0, status, chosen.node, chosen.name, count);

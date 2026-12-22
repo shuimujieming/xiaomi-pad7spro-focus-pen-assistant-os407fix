@@ -22,10 +22,11 @@
 #define DEFAULT_CONFIRM 2
 #define MAX_FRAME 96
 #define PATH_LEN 512
-/* Raw ABS_X spans 0..213599 (vertical screen axis in landscape). Ignore
- * contacts that begin in the top/bottom ~160 raw units (about 75dp at this
- * panel's scale); this keeps stylus-driven system back/home gestures intact. */
+/* Raw ABS_X spans 0..213599, ABS_Y spans 0..319999. Ignore contacts that begin
+ * in the screen edge bands so stylus-driven system back/home gestures stay
+ * intact in both landscape and portrait orientations. */
 #define EDGE_GUARD_X 16000
+#define EDGE_GUARD_Y 12000
 
 /*
  * Userspace contact-state filter for the Xiaomi Focus Pen Pro (Novatek P81c).
@@ -77,6 +78,7 @@ static char g_source_name[128];
 static char g_state_name[24] = "starting";
 static char g_last_error[384] = "";
 static long long g_started_ms = 0;
+static bool g_status_dirty = true;
 
 static void on_signal(int sig)
 {
@@ -179,6 +181,7 @@ static void write_status(void)
              g_cnt.edge_bypasses,
              g_last_error, g_started_ms > 0 ? now_ms() - g_started_ms : 0);
     atomic_text(g_status_path, buf);
+    g_status_dirty = false;
 }
 
 static void write_pidfile(void)
@@ -376,6 +379,7 @@ struct runtime {
     enum filter_state state;
     int streak;
     int max_x;
+    int max_y;
     bool edge_bypass;
     bool raw_digi;
     bool virtual_digi;
@@ -538,7 +542,9 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
             if (touch_change == 1) {
                 g_cnt.raw_down++;
                 rt->edge_bypass = (rt->raw.x <= EDGE_GUARD_X ||
-                                   rt->raw.x >= rt->max_x - EDGE_GUARD_X);
+                                   (rt->max_x > 0 && rt->raw.x >= rt->max_x - EDGE_GUARD_X) ||
+                                   rt->raw.y <= EDGE_GUARD_Y ||
+                                   (rt->max_y > 0 && rt->raw.y >= rt->max_y - EDGE_GUARD_Y));
                 if (rt->edge_bypass) g_cnt.edge_bypasses++;
                 if (!rt->edge_bypass && rt->raw.distance == 1 &&
                     rt->raw.pressure <= g_opt.enter_max) {
@@ -783,6 +789,9 @@ static int setup_devices(struct runtime *rt, struct found_device *dev)
     struct input_absinfo xinfo;
     memset(&xinfo, 0, sizeof(xinfo));
     if (ioctl(rt->src_fd, EVIOCGABS(ABS_X), &xinfo) == 0) rt->max_x = xinfo.maximum;
+    struct input_absinfo yinfo;
+    memset(&yinfo, 0, sizeof(yinfo));
+    if (ioctl(rt->src_fd, EVIOCGABS(ABS_Y), &yinfo) == 0) rt->max_y = yinfo.maximum;
     uint8_t keystate[(KEY_MAX + 8) / 8];
     memset(keystate, 0, sizeof(keystate));
     if (ioctl(rt->src_fd, EVIOCGKEY(sizeof(keystate)), keystate) >= 0) {
@@ -830,11 +839,45 @@ static void cleanup_devices(struct runtime *rt, struct found_device *dev)
     }
 }
 
+static void resync_after_dropped(struct runtime *rt)
+{
+    int axes[] = {ABS_X, ABS_Y, ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y, ABS_DISTANCE};
+    int *fields[] = {&rt->raw.x, &rt->raw.y, &rt->raw.pressure,
+                     &rt->raw.tilt_x, &rt->raw.tilt_y, &rt->raw.distance};
+    for (int i = 0; i < 6; i++) {
+        struct input_absinfo ai;
+        memset(&ai, 0, sizeof(ai));
+        if (ioctl(rt->src_fd, EVIOCGABS(axes[i]), &ai) == 0) *fields[i] = ai.value;
+    }
+    bool real_touch = false;
+    uint8_t keystate[(KEY_MAX + 8) / 8];
+    memset(keystate, 0, sizeof(keystate));
+    if (ioctl(rt->src_fd, EVIOCGKEY(sizeof(keystate)), keystate) >= 0) {
+        rt->raw_digi = bit_is_set(keystate, BTN_DIGI) != 0;
+        real_touch = bit_is_set(keystate, BTN_TOUCH) != 0;
+    }
+    if (!real_touch) {
+        if (rt->virtual_down || (rt->virtual_digi && !rt->raw_digi)) {
+            if (rt->raw_digi) {
+                (void)emit_synthetic_hover_release(rt->ufd, &rt->raw);
+                rt->virtual_digi = true;
+            } else {
+                (void)emit_synthetic_release(rt->ufd);
+                rt->virtual_digi = false;
+            }
+        }
+        rt->virtual_down = false;
+        rt->state = ST_IDLE;
+        rt->streak = 0;
+    }
+    g_status_dirty = true;
+}
+
 static int run_loop(struct runtime *rt)
 {
     struct input_event frame[MAX_FRAME];
     int frame_len = 0;
-    long long last_status = 0;
+    long long last_status = now_ms();
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_signal;
@@ -845,17 +888,19 @@ static int run_loop(struct runtime *rt)
 
     while (!g_stop) {
         struct pollfd pfd = {.fd = rt->src_fd, .events = POLLIN};
-        int pr = poll(&pfd, 1, 150);
+        int pr = poll(&pfd, 1, 1000);
         if (pr < 0) {
             if (errno == EINTR) continue;
             set_error("poll failed: %s", strerror(errno));
             break;
         }
         if (pr == 0) {
-            long long t = now_ms();
-            if (t - last_status >= 500) {
-                write_status();
-                last_status = t;
+            if (g_status_dirty) {
+                long long t = now_ms();
+                if (t - last_status >= 500) {
+                    write_status();
+                    last_status = t;
+                }
             }
             continue;
         }
@@ -878,8 +923,14 @@ static int run_loop(struct runtime *rt)
         int count = (int)(n / (ssize_t)sizeof(struct input_event));
         for (int i = 0; i < count && !g_stop; i++) {
             const struct input_event *ev = &batch[i];
+            if (ev->type == EV_SYN && ev->code == SYN_DROPPED) {
+                frame_len = 0;
+                resync_after_dropped(rt);
+                continue;
+            }
             if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
                 g_cnt.frames_in++;
+                g_status_dirty = true;
                 if (process_frame(rt, frame, frame_len) != 0) {
                     set_error("write to uinput failed: %s", strerror(errno));
                     g_stop = 1;
@@ -898,10 +949,12 @@ static int run_loop(struct runtime *rt)
                 }
             }
         }
-        long long t = now_ms();
-        if (t - last_status >= 500) {
-            write_status();
-            last_status = t;
+        if (g_status_dirty) {
+            long long t = now_ms();
+            if (t - last_status >= 500) {
+                write_status();
+                last_status = t;
+            }
         }
     }
     return 0;
@@ -966,7 +1019,7 @@ int main(int argc, char **argv)
     write_pidfile();
     snprintf(g_state_name, sizeof(g_state_name), "starting");
     write_status();
-    log_line("starting version=3 enter=%d rearm=%d confirm=%d pid=%d",
+    log_line("starting version=4 enter=%d rearm=%d confirm=%d pid=%d",
              g_opt.enter_max, g_opt.rearm_pressure, g_opt.confirm_frames, (int)getpid());
 
     struct found_device dev;

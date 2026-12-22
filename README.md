@@ -1,37 +1,43 @@
-# 焦点触控笔助手 v1.6（OS 4.0.7.0+ 修复版）
+# 焦点触控笔助手 v1.6.1（OS 4.0.7.0+ & 后台耗电修复版）
 
-基于社区 MIT 开源发布包 **焦点触控笔助手 v1.6** 修改构建，针对 **小米平板 7S Pro 12.5（`25053RP5CC` / `violin`）+ 小米焦点触控笔 Pro** 在 **Android 17 / HyperOS OS 4.0.7.0+** 上开启“离屏修复”后出现的兼容问题进行了底层修复。
+基于社区 MIT 开源发布包 **焦点触控笔助手 v1.6** 修改构建，针对 **小米平板 7S Pro 12.5（`25053RP5CC` / `violin`）+ 小米焦点触控笔 Pro** 在 **Android 17 / HyperOS OS 4.0.7.0+** 上的兼容问题与原版隐藏耗电 Bug 进行了全面修复。
 
 > **免责声明**：本工具为社区实测缓解方案，非小米或联咏官方软件，不修改系统分区或触控芯片固件。使用“离屏修复”需要设备具备 root 权限；系统更新或手写笔固件升级前，请务必先点“停止修复”恢复原厂状态。完整风险说明见 [文档/06_来源与免责声明.md](文档/06_来源与免责声明.md)。
 
 ---
 
-## 本次修复内容（`stylusfixd.c` version=3）
+## 本次修复内容
 
-原版 v1.6 仅在 `OS4.0.6.0.XOTCNXM` 验证。升级到 `OS4.0.7.0.XOTCNXM` 后，系统开启了完整的手写笔悬停上报（`BTN_DIGI DOWN` 会在 `BTN_TOUCH DOWN` 之前先到达），导致原版守护进程出现以下问题，现已全部修复：
+### v1.6.1（`stylusfixd` version=4 + App 端修复）
+
+1. **修复原版“模块一：测试记录”遗留僵尸 root `getevent` 进程导致严重掉电（核心耗电修复）**
+   - 原版 `RawInputCapture.java` 用 `su -c "exec getevent -lt ..."` 启动 root 权限进程，停止时却用普通 App 权限调用 `process.destroy()`（因 `EPERM` 无法杀掉 root 进程）。当虚拟笔节点重建/销毁后，孤儿 `getevent` 会陷入 100% CPU 死循环空转（实测 4 个残留进程占满 167% CPU，息屏半小时掉电 2%）。
+   - 现改为写入精确 PID 文件并通过 `su` 校验 `/proc/<pid>/comm` 后彻底终止 `getevent`；同时在“离屏修复”点击应用/停止时也会自动清理历史残留的 `getevent -lt /dev/input/event*` 僵尸进程。
+2. **优化守护进程空闲功耗与零写盘**
+   - `stylusfixd.c` 改为仅在计数或状态变化时才写 `status.txt`，空闲时完全不写盘且延长 `poll` 阻塞周期，进一步降低亮屏待机唤醒。
+3. **补全竖屏边缘手势保护与 `SYN_DROPPED` 异常恢复**
+   - 边缘放行从仅检查 `ABS_X` 扩展为同时检查 `ABS_X` 与 `ABS_Y` 边缘带，兼顾横屏与竖屏系统手势；
+   - 增加 `EV_SYN / SYN_DROPPED` 处理，极端高负载丢帧时自动从内核重同步轴与按键状态并复位状态机。
+
+### v1.6-os407fix（`stylusfixd` version=3，已包含在 v1.6.1 中）
 
 1. **修复虚拟笔被误认成手指（第三方笔记落笔变划屏、测试画板无法写字）**
-   - 原版在 `ST_IDLE` 状态会直接丢弃不含 `BTN_TOUCH=1` 的悬停帧，把 `BTN_DIGI DOWN`（`BTN_TOOL_PEN=1`）扔掉；后续落笔只含 `BTN_TOUCH=1`，导致 Android `InputReader` 将笔降级为 `TOOL_TYPE_FINGER`。
-   - 现改为在 `ST_IDLE` 正常转发悬停帧，并在落笔/重落笔路径保证 `BTN_DIGI=1` 同步，同时保留原生的悬停光标体验。
+   - `OS4.0.7.0+` 开启了完整的手写笔悬停上报（`BTN_DIGI DOWN` 先于 `BTN_TOUCH DOWN` 到达）。原版 `ST_IDLE` 丢弃所有悬停帧导致丢失 `BTN_DIGI`，Android `InputReader` 将虚拟笔降级为 `TOOL_TYPE_FINGER`。
+   - 现改为在 `ST_IDLE` 正常转发悬停帧，并在落笔/重落笔路径确保 `BTN_DIGI=1` 同步，完整保留原生悬停光标。
 2. **修复正常帧漏发 `EV_SYN / SYN_REPORT`（书写异常、笔画粘连）**
-   - 原版 `run_loop()` 剥离了 `SYN_REPORT`，但 `forward_frame()` 末尾未补发 `EV_SYN / SYN_REPORT`，导致正常落笔、移动和抬笔帧滞留缓冲。
-   - 现已在 `forward_frame()` 末尾统一补发 `SYN_REPORT`。
+   - 在 `forward_frame()` 末尾统一补发 `EV_SYN / SYN_REPORT`。
 3. **增强纯隔空误触发拦截与悬停抬笔体验**
-   - 新增 `ST_ENTRY_WAIT` 状态：当落笔起始即处于 `ABS_DISTANCE=1` 且压力不超过离屏阈值时，仅上报悬停移动而不立即触发落笔，直到真实触屏才开始出墨，避免“全程悬空 1 mm 隔空画线”。
-   - 截断尾笔时发送干净的悬停抬笔帧（保持当前坐标与 `BTN_DIGI=1`），避免归零坐标跳变或丢失笔身份；停止守护进程时仍发送完整中性复位帧以保护系统手势。
+   - 新增 `ST_ENTRY_WAIT` 状态过滤“起始即离屏且低压”的纯隔空幽灵线；截断尾笔时发送干净的悬停抬笔帧（保留真实坐标与 `BTN_DIGI=1`）。
 4. **完善虚拟设备属性克隆**
-   - 启动时通过 `EVIOCGPHYS` / `UI_SET_PHYS` 复制设备物理路径（`Location: input/pen_p81c`），并通过 `EVIOCGKEY` 初始化 `BTN_DIGI` 状态、清零轴初始值。
+   - 通过 `EVIOCGPHYS` / `UI_SET_PHYS` 复制设备物理路径（`Location: input/pen_p81c`），通过 `EVIOCGKEY` 初始化 `BTN_DIGI` 状态并清零轴初始值。
 
 ---
 
 ## 安装与使用
 
-1. 下载并安装 [APP/焦点触控笔助手_v1.6_OS407修复版.apk](APP/焦点触控笔助手_v1.6_OS407修复版.apk)（若设备已装原版 v1.6，因调试签名不同需先卸载旧版再安装；`Download` 目录下的历史记录不会丢失）。
+1. 下载并安装 [APP/焦点触控笔助手_v1.6.1_OS407修复版.apk](APP/焦点触控笔助手_v1.6.1_OS407修复版.apk)（若已安装本仓库 v1.6 修复版可直接覆盖升级，无需重新授 Root；若为原版 v1.6 因调试签名不同需先卸载旧版再安装）。
 2. 在 **KernelSU / Magisk / APatch** 中为“焦点触控笔助手”授予 root 权限。
-3. 打开 **离屏修复**：
-   - 可先用模块一“测试记录”（全程电池不插电）录制自身压感数据，再参考建议参数设置三个滑块；
-   - 在实测 `OS4.0.7.0` 设备上，`160 / 800 / 2`（或默认 `256 / 1024 / 2`）均工作正常；
-   - 点击 **确定并应用** 生效；点击 **停止修复** 随时恢复原厂。
+3. 打开 **离屏修复**，确认三个滑块参数后点击 **确定并应用**（会自动清理旧僵尸 `getevent` 并启动 `version=4` 守护进程）；点击 **停止修复** 随时恢复原厂。
 
 校验信息见 [APP/SHA256.txt](APP/SHA256.txt)。
 
@@ -39,9 +45,9 @@
 
 ## 目录说明
 
-- `APP/`：已签名打包的修复版 APK 与 SHA-256 校验文件
-- `源码/native/stylusfixd.c`：修复后的原生 C 守护进程源码（`version=3`）
-- `源码/app/`：Android 控制与记录端完整源码及预编译 `libstylusfix.so`
+- `APP/`：已签名打包的 `v1.6.1` 修复版 APK 与 SHA-256 校验文件
+- `源码/native/stylusfixd.c`：修复后的原生 C 守护进程源码（`version=4`）
+- `源码/app/`：Android 控制与记录端完整源码（含 `RawInputCapture.java` 耗电修复）及预编译 `libstylusfix.so`
 - `源码/tools/`：Python 离线数据分析脚本
 - `文档/`：原版 v1.6 用户说明、技术分析、实测证据与免责声明
 - `截图/`、`TXT报告样例/`：界面截图与诊断报告格式样例
