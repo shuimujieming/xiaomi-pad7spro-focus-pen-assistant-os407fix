@@ -1,0 +1,21 @@
+# Build & IDE artifacts
+.gradle/
+build/
+源码/.gradle/
+源码/app/build/
+源码/local.properties
+.idea/
+*.iml
+
+# Signing keys & temporary files (NEVER commit)
+*.keystore
+*.jks
+unsigned.apk
+aligned.apk
+
+# Personal device logs & captures
+raw_getevent.txt
+session.jsonl
+input_devices.txt
+root_info.txt
+*.log

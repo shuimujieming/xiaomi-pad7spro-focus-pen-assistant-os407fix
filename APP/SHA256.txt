@@ -1,0 +1,6 @@
+File: 焦点触控笔助手_v1.6_OS407修复版.apk
+SHA-256: 18796D0AD179A6920DEA9E85952DE2A5077F93CD480B5E1F07839C6222EE4C93
+Native: lib/arm64-v8a/libstylusfix.so (stylusfixd version=3)
+Native SHA-256: D25C6282B31561D5C1DD0F53AE52A3FAA00A017A0F1123BCAED7019648E70C81
+Version: 1.6 (OS4.0.7.0+ fix, versionCode 7)
+Package: com.dsh.styluslogger
