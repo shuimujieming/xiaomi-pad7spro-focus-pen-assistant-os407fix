@@ -1,6 +1,7 @@
 package com.dsh.styluslogger;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -10,10 +11,13 @@ import android.os.Bundle;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -181,7 +185,7 @@ public final class FixActivity extends Activity {
         add(root, actions, 0, 8);
 
         TextView footer = new TextView(this);
-        footer.setText("说明：只有点击“确定并应用”才会生效；拖动滑块本身不会改动正在运行的参数。\n"
+        footer.setText("说明：点击蓝色数字可直接输入精确数值，也可用 −/+ 按钮微调；只有点击“确定并应用”才会生效。\n"
                 + "如果仍有拉丝：把①略微调大；如果正常轻轻写偶尔断笔：把①调小，并把②调低一些。\n"
                 + "点“停止修复”会立即回原厂且不再自动启动；重新root后打开本页会自动恢复上次确认的参数。");
         footer.setTextSize(15f);
@@ -214,13 +218,38 @@ public final class FixActivity extends Activity {
         labelView.setTextColor(COLOR_TEXT);
         labelView.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(labelView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        boolean wideRange = (max - min) >= 50;
+        if (wideRange) {
+            top.addView(makeStepButton("-10", v -> adjustSlider(holder, -10)), stepLp(6));
+        }
+        top.addView(makeStepButton("-1", v -> adjustSlider(holder, -1)), stepLp(8));
+
         holder.valueView = new TextView(this);
-        holder.valueView.setText(current + suffix);
-        holder.valueView.setTextSize(24f);
+        holder.valueView.setText(current + suffix + " ✎");
+        holder.valueView.setTextSize(21f);
         holder.valueView.setTextColor(COLOR_BLUE);
         holder.valueView.setTypeface(Typeface.DEFAULT_BOLD);
-        holder.valueView.setGravity(Gravity.END);
-        top.addView(holder.valueView, new LinearLayout.LayoutParams(dp(150), LinearLayout.LayoutParams.WRAP_CONTENT));
+        holder.valueView.setGravity(Gravity.CENTER);
+        holder.valueView.setPadding(dp(14), dp(6), dp(14), dp(6));
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setShape(GradientDrawable.RECTANGLE);
+        pillBg.setColor(Color.rgb(239, 246, 255));
+        pillBg.setCornerRadius(dp(12));
+        pillBg.setStroke(dp(1.5f), COLOR_BLUE);
+        holder.valueView.setBackground(pillBg);
+        holder.valueView.setClickable(true);
+        holder.valueView.setFocusable(true);
+        holder.valueView.setOnClickListener(v -> showNumberInputDialog(label, holder));
+        LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(
+                dp(136), LinearLayout.LayoutParams.WRAP_CONTENT);
+        valLp.setMargins(0, 0, dp(8), 0);
+        top.addView(holder.valueView, valLp);
+
+        top.addView(makeStepButton("+1", v -> adjustSlider(holder, 1)), stepLp(wideRange ? 6 : 0));
+        if (wideRange) {
+            top.addView(makeStepButton("+10", v -> adjustSlider(holder, 10)), stepLp(0));
+        }
         card.addView(top);
 
         TextView desc = new TextView(this);
@@ -239,7 +268,7 @@ public final class FixActivity extends Activity {
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                holder.valueView.setText((min + progress) + suffix);
+                holder.valueView.setText((min + progress) + suffix + " ✎");
             }
 
             @Override
@@ -252,6 +281,96 @@ public final class FixActivity extends Activity {
         card.addView(bar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         return holder;
+    }
+
+    private LinearLayout.LayoutParams stepLp(int rightMarginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
+        lp.setMargins(0, 0, dp(rightMarginDp), 0);
+        return lp;
+    }
+
+    private Button makeStepButton(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(COLOR_TEXT);
+        b.setTextSize(15f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setAllCaps(false);
+        b.setMinWidth(0);
+        b.setMinimumWidth(dp(52));
+        b.setPadding(dp(12), 0, dp(12), 0);
+        b.setStateListAnimator(null);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setColor(Color.rgb(226, 232, 240));
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void adjustSlider(SliderHolder holder, int delta) {
+        int next = Math.max(holder.min, Math.min(holder.max, valueOf(holder) + delta));
+        holder.bar.setProgress(next - holder.min);
+    }
+
+    private void showNumberInputDialog(String label, SliderHolder holder) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        input.setSingleLine(true);
+        input.setTextSize(20f);
+        input.setText(String.valueOf(valueOf(holder)));
+        input.selectAll();
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(24), dp(12), dp(24), dp(4));
+        TextView hint = new TextView(this);
+        hint.setText("请输入 " + holder.min + " ～ " + holder.max + " 之间的整数");
+        hint.setTextSize(15f);
+        hint.setTextColor(COLOR_SUB);
+        wrap.addView(hint);
+        wrap.addView(input);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("设置 " + label)
+                .setView(wrap)
+                .setPositiveButton("确定", (d, which) -> applyTypedValue(holder, input.getText().toString()))
+                .setNegativeButton("取消", null)
+                .create();
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                applyTypedValue(holder, input.getText().toString());
+                dialog.dismiss();
+                return true;
+            }
+            return false;
+        });
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        dialog.show();
+        input.requestFocus();
+    }
+
+    private void applyTypedValue(SliderHolder holder, String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.isEmpty()) return;
+        try {
+            int v = Integer.parseInt(s);
+            if (v < holder.min || v > holder.max) {
+                int clamped = Math.max(holder.min, Math.min(holder.max, v));
+                holder.bar.setProgress(clamped - holder.min);
+                Toast.makeText(this, "数值超出范围，已自动调整为 " + clamped + "（允许 "
+                        + holder.min + "～" + holder.max + "）", Toast.LENGTH_SHORT).show();
+            } else {
+                holder.bar.setProgress(v - holder.min);
+            }
+        } catch (NumberFormatException e) {
+            Toast.makeText(this, "请输入有效整数", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private Button makeButton(String text, int color) {
