@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -220,6 +221,7 @@ static int process_alive(int pid)
 
 static int pid_is_our_daemon(int pid)
 {
+    if (pid <= 1 || pid == (int)getpid()) return 0;
     if (!process_alive(pid)) return 0;
     char path[64];
     snprintf(path, sizeof(path), "/proc/%d/comm", pid);
@@ -233,28 +235,67 @@ static int pid_is_our_daemon(int pid)
     return strstr(comm, "stylusfix") != NULL;
 }
 
+static int find_other_daemons(int *out_pids, int max_pids)
+{
+    int count = 0;
+    int self = (int)getpid();
+    int pf_pid = read_pid();
+    if (pf_pid > 1 && pf_pid != self && pid_is_our_daemon(pf_pid) && count < max_pids) {
+        out_pids[count++] = pf_pid;
+    }
+    DIR *dir = opendir("/proc");
+    if (!dir) return count;
+    struct dirent *de;
+    while ((de = readdir(dir)) != NULL && count < max_pids) {
+        if (de->d_name[0] < '1' || de->d_name[0] > '9') continue;
+        char *end = NULL;
+        long v = strtol(de->d_name, &end, 10);
+        if (!end || *end != '\0' || v <= 1 || v > 4194304) continue;
+        int pid = (int)v;
+        if (pid == self) continue;
+        bool seen = false;
+        for (int i = 0; i < count; i++) {
+            if (out_pids[i] == pid) { seen = true; break; }
+        }
+        if (seen) continue;
+        if (pid_is_our_daemon(pid)) {
+            out_pids[count++] = pid;
+        }
+    }
+    closedir(dir);
+    return count;
+}
+
 static int cmd_stop(void)
 {
-    int pid = read_pid();
-    if (pid < 0 || !pid_is_our_daemon(pid)) {
+    int pids[16];
+    int n = find_other_daemons(pids, 16);
+    if (n == 0) {
         unlink(g_pid_path);
         printf("not_running\n");
         return 0;
     }
-    if (kill(pid, SIGTERM) != 0) {
-        printf("stop_failed errno=%d\n", errno);
-        return 1;
+    for (int i = 0; i < n; i++) {
+        (void)kill(pids[i], SIGTERM);
     }
-    for (int i = 0; i < 40; i++) {
+    for (int step = 0; step < 40; step++) {
         usleep(50000);
-        if (!process_alive(pid)) {
-            printf("stopped pid=%d\n", pid);
+        bool any_alive = false;
+        for (int i = 0; i < n; i++) {
+            if (process_alive(pids[i])) { any_alive = true; break; }
+        }
+        if (!any_alive) {
+            unlink(g_pid_path);
+            printf("stopped count=%d pid=%d\n", n, pids[0]);
             return 0;
         }
     }
-    kill(pid, SIGKILL);
+    for (int i = 0; i < n; i++) {
+        if (process_alive(pids[i])) (void)kill(pids[i], SIGKILL);
+    }
     usleep(100000);
-    printf("killed pid=%d\n", pid);
+    unlink(g_pid_path);
+    printf("killed count=%d pid=%d\n", n, pids[0]);
     return 0;
 }
 
@@ -271,8 +312,9 @@ static int cmd_status(void)
     } else {
         printf("state=not_started\n");
     }
-    int pid = read_pid();
-    printf("process_alive=%d\n", pid_is_our_daemon(pid));
+    int pids[4];
+    int alive = find_other_daemons(pids, 4) > 0 ? 1 : 0;
+    printf("process_alive=%d\n", alive);
     return 0;
 }
 
@@ -1034,10 +1076,7 @@ int main(int argc, char **argv)
     } else {
         g_logfd = STDERR_FILENO;
     }
-    write_pidfile();
-    snprintf(g_state_name, sizeof(g_state_name), "starting");
-    write_status();
-    log_line("starting version=5 enter=%d rearm=%d confirm=%d pid=%d",
+    log_line("starting version=6 enter=%d rearm=%d confirm=%d pid=%d",
              g_opt.enter_max, g_opt.rearm_pressure, g_opt.confirm_frames, (int)getpid());
 
     struct found_device dev;
@@ -1045,12 +1084,17 @@ int main(int argc, char **argv)
     dev.fd = -1;
     struct runtime rt;
     if (setup_devices(&rt, &dev) != 0) {
-        snprintf(g_state_name, sizeof(g_state_name), "failed");
         log_line("setup failed: %s", g_last_error);
-        write_status();
-        remove_own_pidfile();
+        // Never overwrite an already-running daemon's pidfile or status.txt.
+        int existing[4];
+        if (find_other_daemons(existing, 4) == 0) {
+            snprintf(g_state_name, sizeof(g_state_name), "failed");
+            write_status();
+        }
+        if (g_logfd > STDERR_FILENO) close(g_logfd);
         return 1;
     }
+    write_pidfile();
     snprintf(g_state_name, sizeof(g_state_name), "running");
     g_last_error[0] = '\0';
     write_status();

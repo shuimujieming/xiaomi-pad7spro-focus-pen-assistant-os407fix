@@ -204,6 +204,29 @@ final class RawInputCapture {
                 }
             }
         }
+        // Prefer exact Pro pen node (NVTCapacitivePenP81c) with 16383 pressure range.
+        // If both real hardware node and a higher-numbered virtual uinput node exist,
+        // prefer the lowest event index (real hardware node) so raw capture stays raw.
+        DeviceInfo bestP81c = null;
+        int bestP81cNum = Integer.MAX_VALUE;
+        for (DeviceInfo info : devices) {
+            if ("NVTCapacitivePenP81c".equals(info.name) && info.block.indexOf("ABS_PRESSURE") >= 0) {
+                int num = eventNumberOf(info.node);
+                if (bestP81c == null || num < bestP81cNum) {
+                    bestP81c = info;
+                    bestP81cNum = num;
+                }
+            }
+        }
+        if (bestP81c != null) return bestP81c;
+        for (DeviceInfo info : devices) {
+            String lower = info.name.toLowerCase(Locale.US);
+            if ((lower.contains("nvtcapacitivepen") || lower.contains("stylus") || lower.contains("pen"))
+                    && info.block.indexOf("ABS_PRESSURE") >= 0
+                    && info.block.indexOf("max 16383") >= 0) {
+                return info;
+            }
+        }
         for (DeviceInfo info : devices) {
             String lower = info.name.toLowerCase(Locale.US);
             if ((lower.contains("nvtcapacitivepen") || lower.contains("stylus") || lower.contains("pen"))
@@ -217,6 +240,17 @@ final class RawInputCapture {
             }
         }
         return null;
+    }
+
+    private static int eventNumberOf(String node) {
+        if (node == null) return Integer.MAX_VALUE;
+        int idx = node.lastIndexOf("event");
+        if (idx < 0) return Integer.MAX_VALUE;
+        try {
+            return Integer.parseInt(node.substring(idx + 5));
+        } catch (Throwable ignored) {
+            return Integer.MAX_VALUE;
+        }
     }
 
     private synchronized void logStatus(boolean ok, String reason, String node, String name, long lines) {

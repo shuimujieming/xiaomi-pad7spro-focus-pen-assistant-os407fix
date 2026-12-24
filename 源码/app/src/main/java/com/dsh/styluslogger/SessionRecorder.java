@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * thread so disk I/O does not sit in the stylus event dispatch path.
  */
 final class SessionRecorder {
-    static final String APP_VERSION = "1.6.4";
+    static final String APP_VERSION = "1.6.5";
     private static final String END = "\u0000__STYLUS_LOGGER_END__";
 
     final File dir;

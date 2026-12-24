@@ -66,8 +66,9 @@ public final class FixActivity extends Activity {
         String suffix;
     }
 
+    private static final ExecutorService ROOT_EXECUTOR = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService rootExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService rootExecutor = ROOT_EXECUTOR;
     private SharedPreferences prefs;
     private ScrollView scrollView;
     private SliderHolder enter;
@@ -326,14 +327,18 @@ public final class FixActivity extends Activity {
                 + bin + " --status --run-dir " + dir;
         rootExecutor.execute(() -> {
             RootShell.Result result = RootShell.run(command);
+            Map<String, String> map = parseStatus(result.output);
+            boolean running = isRunning(map);
+            if (running) {
+                prefs.edit().putBoolean("auto_enabled", true)
+                        .putString("applied_fingerprint", Build.FINGERPRINT).apply();
+            }
             ui.post(() -> {
+                if (destroyed) return;
                 applying = false;
                 setBusy(false);
-                Map<String, String> map = parseStatus(result.output);
                 updateStatus(map, result.output);
-                if (isRunning(map)) {
-                    prefs.edit().putBoolean("auto_enabled", true)
-                            .putString("applied_fingerprint", Build.FINGERPRINT).apply();
+                if (running) {
                     Toast.makeText(this, "已生效：离屏阈值 " + enterValue
                             + "，恢复阈值 " + rearmValue + "，确认 " + confirmValue + " 帧", Toast.LENGTH_LONG).show();
                 } else {
@@ -354,12 +359,13 @@ public final class FixActivity extends Activity {
                 + "; sleep 0.3; " + statusCommand();
         rootExecutor.execute(() -> {
             RootShell.Result result = RootShell.run(command);
+            Map<String, String> map = parseStatus(result.output);
+            prefs.edit().putBoolean("auto_enabled", false).apply();
             ui.post(() -> {
+                if (destroyed) return;
                 applying = false;
                 setBusy(false);
-                Map<String, String> map = parseStatus(result.output);
                 updateStatus(map, result.output);
-                prefs.edit().putBoolean("auto_enabled", false).apply();
                 Toast.makeText(this, "已停止修复，手写笔恢复原始行为", Toast.LENGTH_LONG).show();
                 scheduleRefresh(1000);
             });
@@ -484,7 +490,6 @@ public final class FixActivity extends Activity {
     protected void onDestroy() {
         destroyed = true;
         ui.removeCallbacksAndMessages(null);
-        rootExecutor.shutdownNow();
         super.onDestroy();
     }
 }
