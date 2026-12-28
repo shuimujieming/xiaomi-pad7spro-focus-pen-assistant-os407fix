@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -22,12 +23,13 @@
 #define DEFAULT_REARM 1024
 #define DEFAULT_CONFIRM 2
 #define MAX_FRAME 96
+#define MAX_CONFIRM_BUF 12
 #define PATH_LEN 512
-/* Raw ABS_X spans 0..213599, ABS_Y spans 0..319999. Ignore contacts that begin
- * in the screen edge bands so stylus-driven system back/home gestures stay
- * intact in both landscape and portrait orientations. */
-#define EDGE_GUARD_X 16000
-#define EDGE_GUARD_Y 12000
+/* Raw ABS_X spans 0..213599 (~2136 px), ABS_Y spans 0..319999 (~3200 px).
+ * Keep only a narrow ~4.5 mm (50 px) bezel guard for system back/home gestures
+ * so writing near page margins still gets full hover-tail protection. */
+#define EDGE_GUARD_X 5000
+#define EDGE_GUARD_Y 5000
 
 /*
  * Userspace contact-state filter for the Xiaomi Focus Pen Pro (Novatek P81c).
@@ -419,6 +421,8 @@ struct runtime {
     int src_fd;
     int ufd;
     struct raw_state raw;
+    struct raw_state confirm_buf[MAX_CONFIRM_BUF];
+    int confirm_buf_len;
     enum filter_state state;
     int streak;
     int max_x;
@@ -584,6 +588,22 @@ static int emit_synthetic_down(int ufd, const struct raw_state *s, bool has_brak
     return r == 0 ? 0 : -1;
 }
 
+static int emit_synthetic_move(int ufd, const struct raw_state *s, bool has_brake,
+                               const struct input_event *frame, int count)
+{
+    int r = 0;
+    r |= write_passthrough_keys(ufd, frame, count);
+    r |= ufd_write_event(ufd, EV_ABS, ABS_X, s->x);
+    r |= ufd_write_event(ufd, EV_ABS, ABS_Y, s->y);
+    r |= ufd_write_event(ufd, EV_ABS, ABS_PRESSURE, s->pressure);
+    r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_X, s->tilt_x);
+    r |= ufd_write_event(ufd, EV_ABS, ABS_TILT_Y, s->tilt_y);
+    if (has_brake) r |= ufd_write_event(ufd, EV_ABS, ABS_BRAKE, s->brake);
+    r |= ufd_write_event(ufd, EV_ABS, ABS_DISTANCE, s->distance);
+    r |= ufd_write_event(ufd, EV_SYN, SYN_REPORT, 0);
+    return r == 0 ? 0 : -1;
+}
+
 static int process_frame(struct runtime *rt, const struct input_event *frame, int count)
 {
     int touch_change = -1;
@@ -699,6 +719,7 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
                 g_cnt.frames_dropped++;
                 rt->state = ST_GHOST_LOCK;
                 rt->streak = 0;
+                rt->confirm_buf_len = 0;
                 rt->virtual_down = false;
                 rt->virtual_digi = true;
             } else {
@@ -720,24 +741,44 @@ static int process_frame(struct runtime *rt, const struct input_event *frame, in
                 }
                 rt->state = ST_IDLE;
                 rt->streak = 0;
+                rt->confirm_buf_len = 0;
                 rt->virtual_down = false;
             } else if (rt->raw.distance == 0 && rt->raw.pressure >= g_opt.rearm_pressure) {
                 rt->streak++;
                 if (rt->streak >= g_opt.confirm_frames) {
-                    rc = emit_synthetic_down(rt->ufd, &rt->raw, rt->has_brake, frame, count);
+                    if (rt->confirm_buf_len > 0) {
+                        // Replay buffered head frames so confirm>=2 never clips stroke start.
+                        rc = emit_synthetic_down(rt->ufd, &rt->confirm_buf[0],
+                                                 rt->has_brake, NULL, 0);
+                        for (int k = 1; k < rt->confirm_buf_len && rc == 0; k++) {
+                            rc = emit_synthetic_move(rt->ufd, &rt->confirm_buf[k],
+                                                     rt->has_brake, NULL, 0);
+                        }
+                        if (rc == 0) {
+                            rc = emit_synthetic_move(rt->ufd, &rt->raw,
+                                                     rt->has_brake, frame, count);
+                        }
+                    } else {
+                        rc = emit_synthetic_down(rt->ufd, &rt->raw, rt->has_brake, frame, count);
+                    }
                     g_cnt.rearms++;
                     g_cnt.frames_forwarded++;
                     rt->state = ST_ARMED;
                     rt->streak = 0;
+                    rt->confirm_buf_len = 0;
                     rt->virtual_down = true;
                     rt->virtual_digi = true;
                 } else {
+                    if (rt->confirm_buf_len < MAX_CONFIRM_BUF) {
+                        rt->confirm_buf[rt->confirm_buf_len++] = rt->raw;
+                    }
                     rc = emit_synthetic_hover_move(rt->ufd, &rt->raw, rt->has_brake, frame, count);
                     rt->virtual_digi = true;
                     g_cnt.frames_dropped++;
                 }
             } else {
                 rt->streak = 0;
+                rt->confirm_buf_len = 0;
                 rc = emit_synthetic_hover_move(rt->ufd, &rt->raw, rt->has_brake, frame, count);
                 rt->virtual_digi = true;
                 g_cnt.frames_dropped++;
@@ -947,6 +988,7 @@ static void resync_after_dropped(struct runtime *rt)
         rt->virtual_down = false;
         rt->state = ST_IDLE;
         rt->streak = 0;
+        rt->confirm_buf_len = 0;
     }
     g_status_dirty = true;
 }
@@ -1027,7 +1069,9 @@ static int run_loop(struct runtime *rt)
                 }
             }
         }
-        if (g_status_dirty) {
+        // Avoid flash I/O (open/write/rename status.txt) while actively drawing.
+        // Flush only once the pen has lifted back to idle (or on 1s poll timeout).
+        if (g_status_dirty && rt->state == ST_IDLE && !rt->virtual_down) {
             long long t = now_ms();
             if (t - last_status >= 500) {
                 write_status();
@@ -1094,7 +1138,9 @@ int main(int argc, char **argv)
     } else {
         g_logfd = STDERR_FILENO;
     }
-    log_line("starting version=7 enter=%d rearm=%d confirm=%d pid=%d",
+    // Prioritize input forwarding ahead of normal background tasks for stable latency.
+    (void)setpriority(PRIO_PROCESS, 0, -10);
+    log_line("starting version=8 enter=%d rearm=%d confirm=%d pid=%d",
              g_opt.enter_max, g_opt.rearm_pressure, g_opt.confirm_frames, (int)getpid());
 
     struct found_device dev;

@@ -1,6 +1,6 @@
-File: 焦点触控笔助手_v1.6.8_OS407修复版.apk
-SHA-256: 5156DD27E4A03C17B39A60D99BEAD3F678F6A96D8D0865BA885EC56FD09B6B4D
-Native: lib/arm64-v8a/libstylusfix.so (stylusfixd version=7)
-Native SHA-256: DCE9B0B7C1CBF500FA0F3E0AFE946FA29A056054F7E392BC4A17EEF12BDC68C2
-Version: 1.6.8 (Background su polling fix, daemon v7 hover glitch & side-key passthrough, async report export, versionCode 15)
+File: 焦点触控笔助手_v1.6.9_OS407修复版.apk
+SHA-256: 6D066F2F48BE74C05EF5525BB9B82BBEECE1128439B0BC817F98B0246D6E0F72
+Native: lib/arm64-v8a/libstylusfix.so (stylusfixd version=8)
+Native SHA-256: 33472BD5098346C1D58E62F919CF2422D766458A3F830F769273AB71877B64FB
+Version: 1.6.9 (stylusfixd v8 writing feel polish: narrow edge guard, zero-IO while drawing, nice -10, confirm-frame head replay, versionCode 16)
 Package: com.dsh.styluslogger
