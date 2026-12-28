@@ -124,39 +124,39 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
 
         clearButton = new Button(this);
         clearButton.setText("清空");
-        clearButton.setTextSize(17f);
+        clearButton.setTextSize(16f);
         clearButton.setAllCaps(false);
         clearButton.setOnClickListener(v -> onClearClicked());
         LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 0.13f);
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0.16f);
         clearLp.setMargins(dp(4), 0, dp(4), 0);
         bar.addView(clearButton, clearLp);
 
         Button markButton = new Button(this);
         markButton.setText("标记异常");
-        markButton.setTextSize(17f);
+        markButton.setTextSize(16f);
         markButton.setAllCaps(false);
         markButton.setOnClickListener(v -> onMarkClicked());
         LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 0.18f);
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0.22f);
         markLp.setMargins(dp(4), 0, dp(4), 0);
         bar.addView(markButton, markLp);
 
         shareButton = new Button(this);
         shareButton.setText("分享诊断TXT");
-        shareButton.setTextSize(16f);
+        shareButton.setTextSize(15f);
         shareButton.setAllCaps(false);
         shareButton.setEnabled(false);
         shareButton.setAlpha(0.4f);
         shareButton.setOnClickListener(v -> onShareClicked());
         LinearLayout.LayoutParams shareLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 0.25f);
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0.28f);
         shareLp.setMargins(dp(4), 0, dp(4), 0);
         bar.addView(shareButton, shareLp);
 
         saveButton = new Button(this);
         saveButton.setText("停止并保存");
-        saveButton.setTextSize(17f);
+        saveButton.setTextSize(16f);
         saveButton.setAllCaps(false);
         saveButton.setOnClickListener(v -> {
             if (recording) {
@@ -166,7 +166,7 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
             }
         });
         LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 0.44f);
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0.34f);
         saveLp.setMargins(dp(4), 0, dp(4), 0);
         bar.addView(saveButton, saveLp);
 

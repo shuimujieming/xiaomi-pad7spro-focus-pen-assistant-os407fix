@@ -1,6 +1,6 @@
-File: 焦点触控笔助手_v1.6.6_OS407修复版.apk
-SHA-256: 89B696B2D6CD45F9707AE91E93FCDC10609CAEE11B7912BE2E79E026D59E977D
+File: 焦点触控笔助手_v1.6.7_OS407修复版.apk
+SHA-256: 603500068AE5D0D478D1B0E28CB369F32ABC0531AD03E6683B7FBB44CC5BD6EA
 Native: lib/arm64-v8a/libstylusfix.so (stylusfixd version=6)
 Native SHA-256: 50B79F8FBBC5DCD00F1D3B575B56E85902E8F40EAAF7D04B27F0B87C1D17D92A
-Version: 1.6.6 (Direct numeric input + fine-tune step buttons UI, versionCode 13)
+Version: 1.6.7 (Portrait & landscape rotation support with responsive UI, versionCode 14)
 Package: com.dsh.styluslogger

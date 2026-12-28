@@ -2,6 +2,7 @@ package com.dsh.styluslogger;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -32,6 +33,13 @@ public final class HomeActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private TextView repairStatus;
     private TextView recorderStatus;
+    private LinearLayout rootLayout;
+    private ImageView headerIcon;
+    private LinearLayout cardsLayout;
+    private LinearLayout recordCard;
+    private LinearLayout fixCard;
+    private View recordSpacer;
+    private View fixSpacer;
     private volatile boolean destroyed = false;
 
     @Override
@@ -48,6 +56,12 @@ public final class HomeActivity extends Activity {
         refreshStatus();
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyResponsiveLayout(newConfig);
+    }
+
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(COLOR_BG);
@@ -55,6 +69,7 @@ public final class HomeActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(48), dp(34), dp(48), dp(30));
+        rootLayout = root;
         scroll.addView(root, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         setContentView(scroll);
@@ -64,6 +79,7 @@ public final class HomeActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
+        headerIcon = icon;
         header.addView(icon, new LinearLayout.LayoutParams(dp(104), dp(104)));
 
         LinearLayout titles = new LinearLayout(this);
@@ -98,8 +114,9 @@ public final class HomeActivity extends Activity {
         LinearLayout cards = new LinearLayout(this);
         cards.setOrientation(LinearLayout.HORIZONTAL);
         cards.setBaselineAligned(false);
+        cardsLayout = cards;
 
-        LinearLayout recordCard = makeCard(COLOR_BLUE);
+        recordCard = makeCard(COLOR_BLUE);
         recordCard.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)));
         addModuleHeader(recordCard, "模块 01", "测试记录", COLOR_BLUE);
         addDescription(recordCard,
@@ -112,13 +129,11 @@ public final class HomeActivity extends Activity {
         recorderStatus.setTextColor(COLOR_GREEN);
         recorderStatus.setTypeface(Typeface.DEFAULT_BOLD);
         recordCard.addView(recorderStatus);
-        addSpacer(recordCard);
+        recordSpacer = addSpacer(recordCard);
         addActionPill(recordCard, "进入测试记录  →", COLOR_BLUE);
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, dp(470), 1f);
-        leftLp.setMargins(0, 0, dp(12), 0);
-        cards.addView(recordCard, leftLp);
+        cards.addView(recordCard);
 
-        LinearLayout fixCard = makeCard(COLOR_GREEN);
+        fixCard = makeCard(COLOR_GREEN);
         fixCard.setOnClickListener(v -> startActivity(new Intent(this, FixActivity.class)));
         addModuleHeader(fixCard, "模块 02", "离屏修复", COLOR_GREEN);
         addDescription(fixCard,
@@ -131,11 +146,9 @@ public final class HomeActivity extends Activity {
         repairStatus.setTextColor(COLOR_SUB);
         repairStatus.setTypeface(Typeface.DEFAULT_BOLD);
         fixCard.addView(repairStatus);
-        addSpacer(fixCard);
+        fixSpacer = addSpacer(fixCard);
         addActionPill(fixCard, "进入离屏修复  →", COLOR_GREEN);
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, dp(470), 1f);
-        rightLp.setMargins(dp(12), 0, 0, 0);
-        cards.addView(fixCard, rightLp);
+        cards.addView(fixCard);
         root.addView(cards);
 
         TextView footer = new TextView(this);
@@ -146,6 +159,45 @@ public final class HomeActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         footerLp.setMargins(0, dp(22), 0, 0);
         root.addView(footer, footerLp);
+
+        applyResponsiveLayout(getResources().getConfiguration());
+    }
+
+    private void applyResponsiveLayout(Configuration cfg) {
+        if (rootLayout == null || cardsLayout == null) return;
+        boolean portrait = cfg.orientation == Configuration.ORIENTATION_PORTRAIT || cfg.screenWidthDp < 780;
+        if (portrait) {
+            rootLayout.setPadding(dp(22), dp(24), dp(22), dp(24));
+            headerIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(76), dp(76)));
+            cardsLayout.setOrientation(LinearLayout.VERTICAL);
+
+            LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            topLp.setMargins(0, 0, 0, dp(16));
+            recordCard.setLayoutParams(topLp);
+
+            LinearLayout.LayoutParams bottomLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            fixCard.setLayoutParams(bottomLp);
+
+            recordSpacer.setLayoutParams(new LinearLayout.LayoutParams(1, dp(18)));
+            fixSpacer.setLayoutParams(new LinearLayout.LayoutParams(1, dp(18)));
+        } else {
+            rootLayout.setPadding(dp(48), dp(34), dp(48), dp(30));
+            headerIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(104), dp(104)));
+            cardsLayout.setOrientation(LinearLayout.HORIZONTAL);
+
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, dp(470), 1f);
+            leftLp.setMargins(0, 0, dp(12), 0);
+            recordCard.setLayoutParams(leftLp);
+
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, dp(470), 1f);
+            rightLp.setMargins(dp(12), 0, 0, 0);
+            fixCard.setLayoutParams(rightLp);
+
+            recordSpacer.setLayoutParams(new LinearLayout.LayoutParams(1, 0, 1f));
+            fixSpacer.setLayoutParams(new LinearLayout.LayoutParams(1, 0, 1f));
+        }
     }
 
     private LinearLayout makeCard(int accent) {
@@ -191,9 +243,10 @@ public final class HomeActivity extends Activity {
         card.addView(desc);
     }
 
-    private void addSpacer(LinearLayout card) {
+    private View addSpacer(LinearLayout card) {
         View spacer = new View(this);
         card.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
+        return spacer;
     }
 
     private void addActionPill(LinearLayout card, String text, int color) {

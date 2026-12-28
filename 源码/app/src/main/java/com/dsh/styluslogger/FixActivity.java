@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -65,6 +66,9 @@ public final class FixActivity extends Activity {
     private static final class SliderHolder {
         SeekBar bar;
         TextView valueView;
+        LinearLayout headerRow;
+        TextView labelView;
+        LinearLayout controlsRow;
         int min;
         int max;
         String suffix;
@@ -75,6 +79,7 @@ public final class FixActivity extends Activity {
     private final ExecutorService rootExecutor = ROOT_EXECUTOR;
     private SharedPreferences prefs;
     private ScrollView scrollView;
+    private LinearLayout rootLayout;
     private SliderHolder enter;
     private SliderHolder rearm;
     private SliderHolder confirm;
@@ -101,6 +106,12 @@ public final class FixActivity extends Activity {
         refreshStatus();
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyResponsiveLayout(newConfig);
+    }
+
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(COLOR_BG);
@@ -109,6 +120,7 @@ public final class FixActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(34), dp(24), dp(34), dp(28));
+        rootLayout = root;
         scroll.addView(root, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         setContentView(scroll);
@@ -192,6 +204,35 @@ public final class FixActivity extends Activity {
         footer.setTextColor(COLOR_SUB);
         footer.setLineSpacing(0f, 1.15f);
         add(root, footer, 0, 12);
+
+        applyResponsiveLayout(getResources().getConfiguration());
+    }
+
+    private void applyResponsiveLayout(Configuration cfg) {
+        if (rootLayout == null) return;
+        boolean compact = cfg.orientation == Configuration.ORIENTATION_PORTRAIT || cfg.screenWidthDp < 780;
+        rootLayout.setPadding(dp(compact ? 20 : 34), dp(20), dp(compact ? 20 : 34), dp(28));
+        SliderHolder[] holders = new SliderHolder[]{enter, rearm, confirm};
+        for (SliderHolder h : holders) {
+            if (h == null || h.headerRow == null) continue;
+            if (compact) {
+                h.headerRow.setOrientation(LinearLayout.VERTICAL);
+                h.headerRow.setGravity(Gravity.START);
+                h.labelView.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams ctrlLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                ctrlLp.setMargins(0, dp(8), 0, 0);
+                h.controlsRow.setLayoutParams(ctrlLp);
+            } else {
+                h.headerRow.setOrientation(LinearLayout.HORIZONTAL);
+                h.headerRow.setGravity(Gravity.CENTER_VERTICAL);
+                h.labelView.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                h.controlsRow.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+        }
     }
 
     private SliderHolder addSlider(LinearLayout parent, String label, String initialValueText,
@@ -219,11 +260,15 @@ public final class FixActivity extends Activity {
         labelView.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(labelView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+
         boolean wideRange = (max - min) >= 50;
         if (wideRange) {
-            top.addView(makeStepButton("-10", v -> adjustSlider(holder, -10)), stepLp(6));
+            controls.addView(makeStepButton("-10", v -> adjustSlider(holder, -10)), stepLp(6));
         }
-        top.addView(makeStepButton("-1", v -> adjustSlider(holder, -1)), stepLp(8));
+        controls.addView(makeStepButton("-1", v -> adjustSlider(holder, -1)), stepLp(8));
 
         holder.valueView = new TextView(this);
         holder.valueView.setText(current + suffix + " ✎");
@@ -244,12 +289,17 @@ public final class FixActivity extends Activity {
         LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(
                 dp(136), LinearLayout.LayoutParams.WRAP_CONTENT);
         valLp.setMargins(0, 0, dp(8), 0);
-        top.addView(holder.valueView, valLp);
+        controls.addView(holder.valueView, valLp);
 
-        top.addView(makeStepButton("+1", v -> adjustSlider(holder, 1)), stepLp(wideRange ? 6 : 0));
+        controls.addView(makeStepButton("+1", v -> adjustSlider(holder, 1)), stepLp(wideRange ? 6 : 0));
         if (wideRange) {
-            top.addView(makeStepButton("+10", v -> adjustSlider(holder, 10)), stepLp(0));
+            controls.addView(makeStepButton("+10", v -> adjustSlider(holder, 10)), stepLp(0));
         }
+        top.addView(controls, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        holder.headerRow = top;
+        holder.labelView = labelView;
+        holder.controlsRow = controls;
         card.addView(top);
 
         TextView desc = new TextView(this);

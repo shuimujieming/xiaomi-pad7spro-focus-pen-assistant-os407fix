@@ -14,7 +14,7 @@
             android:name=".HomeActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="fullUser"
             android:theme="@style/AppTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -27,13 +27,13 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:label="测试记录"
-            android:screenOrientation="sensorLandscape" />
+            android:screenOrientation="fullUser" />
         <activity
             android:name=".FixActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:label="离屏修复"
-            android:screenOrientation="sensorLandscape" />
+            android:screenOrientation="fullUser" />
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
