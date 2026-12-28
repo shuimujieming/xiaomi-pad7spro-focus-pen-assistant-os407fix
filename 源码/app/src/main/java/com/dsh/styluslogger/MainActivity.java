@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -32,6 +33,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -41,6 +44,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * Power state is still sampled as context, but charging is not a test variable.
  */
 public final class MainActivity extends Activity implements PowerMonitor.Listener {
+    private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor();
     private TextView statusView;
     private StylusCanvasView canvas;
     private Button saveButton;
@@ -53,6 +57,9 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
     private PowerMonitor powerMonitor;
     private RawInputCapture rawInput;
     private boolean recording = false;
+    private boolean saving = false;
+    private volatile boolean destroyed = false;
+    private volatile boolean fixDaemonActive = false;
     private long startMono = 0L;
     private long startWall = 0L;
     private long startUp = 0L;
@@ -159,6 +166,7 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
         saveButton.setTextSize(16f);
         saveButton.setAllCaps(false);
         saveButton.setOnClickListener(v -> {
+            if (saving) return;
             if (recording) {
                 stopSession("user_stop");
             } else {
@@ -213,7 +221,7 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
     }
 
     private void startSession(String reason) {
-        if (recording) return;
+        if (recording || saving) return;
         try {
             recorder = new SessionRecorder(this);
         } catch (Throwable t) {
@@ -222,6 +230,7 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
         }
         stylusSamples.set(0L);
         powerSampleCount = 0L;
+        fixDaemonActive = false;
         startMono = SystemClock.elapsedRealtime();
         startWall = System.currentTimeMillis();
         startUp = SystemClock.uptimeMillis();
@@ -232,6 +241,8 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
         shareButton.setText("分享诊断TXT");
         canvas.clearCanvas();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        saveButton.setEnabled(true);
+        saveButton.setAlpha(1f);
         saveButton.setText("停止并保存");
         recorder.log(sessionStartJson(reason));
         logDisplayModes();
@@ -241,96 +252,151 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
         powerMonitor.start();
         rawInput = new RawInputCapture(this, recorder);
         rawInput.start();
+        checkFixDaemonStatusAsync();
         refreshStatus();
         ui.removeCallbacks(ticker);
         ui.post(ticker);
     }
 
+    private void checkFixDaemonStatusAsync() {
+        final String bin = RootShell.quote(
+                new File(getApplicationInfo().nativeLibraryDir, "libstylusfix.so").getAbsolutePath());
+        final String cmd = bin + " --status --run-dir '/data/local/tmp/stylusfix'";
+        IO_EXECUTOR.execute(() -> {
+            RootShell.Result res = RootShell.run(cmd);
+            boolean active = false;
+            if (res.output != null) {
+                boolean stateRunning = false;
+                boolean alive = false;
+                for (String rawLine : res.output.split("\\r?\\n")) {
+                    String line = rawLine.trim();
+                    if (line.equals("state=running")) stateRunning = true;
+                    else if (line.equals("process_alive=1")) alive = true;
+                }
+                active = stateRunning && alive;
+            }
+            fixDaemonActive = active;
+            ui.post(() -> {
+                if (!destroyed && recording) refreshStatus();
+            });
+        });
+    }
+
     private void stopSession(String reason) {
-        if (!recording) return;
+        if (!recording || saving) return;
         recording = false;
+        saving = true;
         ui.removeCallbacks(ticker);
         if (powerMonitor != null) {
             powerMonitor.stop();
             powerMonitor = null;
         }
-        if (rawInput != null) {
-            rawInput.stop();
-        }
-        long wall = System.currentTimeMillis();
-        long mono = SystemClock.elapsedRealtime();
-        long up = SystemClock.uptimeMillis();
-        long duration = Math.max(0L, mono - startMono);
-        long sampleCount = stylusSamples.get();
-        String rawState = rawInput == null ? "none" : rawInput.status();
-        recorder.log("{\"type\":\"session_stop\",\"wall\":" + wall + ",\"mono\":" + mono
-                + ",\"up\":" + up + ",\"reason\":" + LogJson.quote(reason)
-                + ",\"durationMs\":" + duration + ",\"stylusSamples\":" + sampleCount
-                + ",\"powerSamples\":" + powerSampleCount
-                + ",\"rawState\":" + LogJson.quote(rawState)
-                + ",\"rawLines\":" + (rawInput == null ? 0L : rawInput.rawLines())
-                + ",\"dropped\":" + recorder.droppedCount() + "}");
-        recorder.close();
+        final SessionRecorder rec = recorder;
+        final RawInputCapture raw = rawInput;
+        final long duration = Math.max(0L, SystemClock.elapsedRealtime() - startMono);
+        final long sampleCount = stylusSamples.get();
+        final long powerCount = powerSampleCount;
+        final long wall = System.currentTimeMillis();
+        final long mono = SystemClock.elapsedRealtime();
+        final long up = SystemClock.uptimeMillis();
+        final Context appCtx = getApplicationContext();
+        rawInput = null;
 
-        File reportFile = null;
-        try {
-            reportFile = DiagnosticReport.generate(recorder, SessionRecorder.APP_VERSION);
-        } catch (Throwable ignored) {
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (!destroyed) {
+            statusView.setBackgroundColor(Color.rgb(55, 65, 81));
+            statusView.setText("正在停止记录并生成诊断报告，请稍候…");
+            saveButton.setEnabled(false);
+            saveButton.setAlpha(0.55f);
+            saveButton.setText("正在保存…");
         }
-        int exported = 0;
-        StringBuilder savedNames = new StringBuilder();
-        Uri reportUri = null;
-        File[] files = recorder.dir.listFiles();
-        if (files != null) {
-            for (File file : files) {
-                if (!file.isFile() || file.length() == 0L) continue;
-                // text/plain is universally accepted by the Downloads
-                // MediaStore on OEM builds; the JSONL content is unchanged.
-                String mime = "text/plain";
-                String displayName = file.getName().equals("session.jsonl")
-                        ? "测试原始数据_" + recorder.id + ".txt" : file.getName();
-                Uri exportedUri = exportToDownloads(file, mime, displayName);
-                if (exportedUri != null) {
-                    exported++;
-                    if (savedNames.length() > 0) savedNames.append("、");
-                    savedNames.append(displayName);
-                    if (reportFile != null && file.getName().equals(reportFile.getName())) {
-                        reportUri = exportedUri;
+
+        IO_EXECUTOR.execute(() -> {
+            if (raw != null) {
+                raw.stop();
+            }
+            String rawState = raw == null ? "none" : raw.status();
+            long rawLineCount = raw == null ? 0L : raw.rawLines();
+            rec.log("{\"type\":\"session_stop\",\"wall\":" + wall + ",\"mono\":" + mono
+                    + ",\"up\":" + up + ",\"reason\":" + LogJson.quote(reason)
+                    + ",\"durationMs\":" + duration + ",\"stylusSamples\":" + sampleCount
+                    + ",\"powerSamples\":" + powerCount
+                    + ",\"rawState\":" + LogJson.quote(rawState)
+                    + ",\"rawLines\":" + rawLineCount
+                    + ",\"dropped\":" + rec.droppedCount() + "}");
+            rec.close();
+
+            File reportFile = null;
+            try {
+                reportFile = DiagnosticReport.generate(rec, SessionRecorder.APP_VERSION);
+            } catch (Throwable ignored) {
+            }
+            int exported = 0;
+            StringBuilder savedNames = new StringBuilder();
+            Uri reportUri = null;
+            File[] files = rec.dir.listFiles();
+            if (files != null) {
+                for (File file : files) {
+                    if (!file.isFile() || file.length() == 0L) continue;
+                    // text/plain is universally accepted by the Downloads
+                    // MediaStore on OEM builds; the JSONL content is unchanged.
+                    String mime = "text/plain";
+                    String displayName = file.getName().equals("session.jsonl")
+                            ? "测试原始数据_" + rec.id + ".txt" : file.getName();
+                    Uri exportedUri = exportToDownloads(appCtx, rec.id, file, mime, displayName);
+                    if (exportedUri != null) {
+                        exported++;
+                        if (savedNames.length() > 0) savedNames.append("、");
+                        savedNames.append(displayName);
+                        if (reportFile != null && file.getName().equals(reportFile.getName())) {
+                            reportUri = exportedUri;
+                        }
                     }
                 }
             }
-        }
 
-        String ioError = recorder.ioError();
-        String summary = "■ 已停止并保存\n"
-                + "会话：" + recorder.id + "  |  时长 " + formatDuration(duration)
-                + "  |  手写笔采样 " + sampleCount + "  |  掉队 " + recorder.droppedCount() + "\n";
-        if (exported > 0) {
-            summary += "已导出到 下载/焦点触控笔助手/测试记录/" + recorder.id + "：\n" + savedNames + "\n";
-        } else {
-            summary += "导出到下载目录失败；原始文件仍在应用目录：" + recorder.dir + "\n";
-        }
-        if (reportFile != null) {
-            summary += "已生成本次专属的新文件《" + reportFile.getName() + "》。用指腹点下方“分享诊断TXT”，"
-                    + "发给分析助手/AI，让它分析原因并给出三个参数建议值。\n";
-        } else {
-            summary += "诊断TXT生成失败，但原始记录仍在。\n";
-        }
-        if (ioError != null && !ioError.isEmpty()) summary += "写入警告：" + ioError + "\n";
-        summary += "需要重新测试就点“开始新记录”。";
-        statusView.setBackgroundColor(Color.rgb(55, 65, 81));
-        statusView.setText(summary);
-        saveButton.setText("开始新记录");
-        lastReportUri = reportUri;
-        shareButton.setEnabled(lastReportUri != null);
-        shareButton.setAlpha(lastReportUri != null ? 1f : 0.4f);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        rawInput = null;
-        // Keep recorder/dir available only for this summary; startSession replaces it.
+            String ioError = rec.ioError();
+            String summary = "■ 已停止并保存\n"
+                    + "会话：" + rec.id + "  |  时长 " + formatDuration(duration)
+                    + "  |  手写笔采样 " + sampleCount + "  |  掉队 " + rec.droppedCount() + "\n";
+            if (fixDaemonActive) {
+                summary += "⚠ 提醒：本次记录期间“离屏修复”处于开启状态，内核日志为空且录到的是修复后轨迹；如需复现原厂问题请先去模块二点“停止修复”。\n";
+            }
+            if (exported > 0) {
+                summary += "已导出到 下载/焦点触控笔助手/测试记录/" + rec.id + "：\n" + savedNames + "\n";
+            } else {
+                summary += "导出到下载目录失败；原始文件仍在应用目录：" + rec.dir + "\n";
+            }
+            if (reportFile != null) {
+                summary += "已生成本次专属的新文件《" + reportFile.getName() + "》。用指腹点下方“分享诊断TXT”，"
+                        + "发给分析助手/AI，让它分析原因并给出三个参数建议值。\n";
+            } else {
+                summary += "诊断TXT生成失败，但原始记录仍在。\n";
+            }
+            if (ioError != null && !ioError.isEmpty()) summary += "写入警告：" + ioError + "\n";
+            summary += "需要重新测试就点“开始新记录”。";
+
+            final String finalSummary = summary;
+            final Uri finalReportUri = reportUri;
+            ui.post(() -> {
+                saving = false;
+                if (destroyed) return;
+                statusView.setBackgroundColor(Color.rgb(55, 65, 81));
+                statusView.setText(finalSummary);
+                saveButton.setEnabled(true);
+                saveButton.setAlpha(1f);
+                saveButton.setText("开始新记录");
+                lastReportUri = finalReportUri;
+                shareButton.setEnabled(lastReportUri != null);
+                shareButton.setAlpha(lastReportUri != null ? 1f : 0.4f);
+            });
+        });
     }
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        ui.removeCallbacks(ticker);
         if (recording) stopSession("activity_destroy");
         super.onDestroy();
     }
@@ -448,10 +514,10 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
     }
 
     private void refreshStatus() {
-        if (!recording || recorder == null) return;
-        if (externalPower) {
-            // Orange warning: external power usually makes the bug disappear,
-            // so it is an invalid test condition for module 1.
+        if (!recording || recorder == null || destroyed) return;
+        if (externalPower || fixDaemonActive) {
+            // Orange warning: external power or active repair daemon invalidates
+            // raw bug reproduction for module 1.
             statusView.setBackgroundColor(Color.rgb(180, 83, 9));
         } else {
             statusView.setBackgroundColor(Color.rgb(124, 45, 18));
@@ -467,7 +533,10 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
         String line2 = "会话 " + recorder.id + "  |  原始输入 " + rawState
                 + " (" + (rawInput == null ? 0L : rawInput.rawLines()) + " 行)"
                 + "  |  掉队 " + recorder.droppedCount();
-        statusView.setText(line1 + "\n" + line2);
+        String prefix = fixDaemonActive
+                ? "⚠ 离屏修复正在运行：当前录到的是修复后数据且原始内核日志将为空，复现原厂问题请先去模块二点“停止修复”！\n"
+                : "";
+        statusView.setText(prefix + line1 + "\n" + line2);
     }
 
     private String sessionStartJson(String reason) {
@@ -552,16 +621,16 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
         }
     }
 
-    private Uri exportToDownloads(File source, String mime, String displayName) {
+    private static Uri exportToDownloads(Context ctx, String sessionId, File source, String mime, String displayName) {
         if (Build.VERSION.SDK_INT < 29) return null;
         Uri target = null;
         try {
-            ContentResolver resolver = getContentResolver();
+            ContentResolver resolver = ctx.getContentResolver();
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
             values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
             values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                    "Download/焦点触控笔助手/测试记录/" + recorder.id);
+                    "Download/焦点触控笔助手/测试记录/" + sessionId);
             values.put(MediaStore.MediaColumns.IS_PENDING, 1);
             target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
             if (target == null) return null;
@@ -580,7 +649,7 @@ public final class MainActivity extends Activity implements PowerMonitor.Listene
         } catch (Throwable t) {
             if (target != null) {
                 try {
-                    getContentResolver().delete(target, null, null);
+                    ctx.getContentResolver().delete(target, null, null);
                 } catch (Throwable ignored) {
                 }
             }

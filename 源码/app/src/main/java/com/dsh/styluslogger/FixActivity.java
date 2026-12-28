@@ -88,8 +88,10 @@ public final class FixActivity extends Activity {
     private Button stopButton;
     private Button defaultButton;
     private volatile boolean destroyed = false;
+    private volatile boolean resumed = false;
     private volatile boolean applying = false;
     private boolean autoAttempted = false;
+    private final Runnable refreshRunnable = this::refreshStatus;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -103,7 +105,21 @@ public final class FixActivity extends Activity {
         scrollView.setFocusableInTouchMode(true);
         scrollView.requestFocus();
         scrollView.post(() -> scrollView.scrollTo(0, 0));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        ui.removeCallbacks(refreshRunnable);
         refreshStatus();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        ui.removeCallbacks(refreshRunnable);
+        super.onPause();
     }
 
     @Override
@@ -551,11 +567,11 @@ public final class FixActivity extends Activity {
     }
 
     private void refreshStatus() {
-        if (destroyed || applying) return;
+        if (destroyed || !resumed || applying) return;
         rootExecutor.execute(() -> {
             RootShell.Result result = RootShell.run(statusCommand());
             ui.post(() -> {
-                if (destroyed || applying) return;
+                if (destroyed || !resumed || applying) return;
                 Map<String, String> statusMap = parseStatus(result.output);
                 updateStatus(statusMap, result.output);
                 if (!autoAttempted && !isRunning(statusMap)
@@ -584,8 +600,9 @@ public final class FixActivity extends Activity {
     }
 
     private void scheduleRefresh(long delayMs) {
-        if (destroyed) return;
-        ui.postDelayed(this::refreshStatus, delayMs);
+        if (destroyed || !resumed) return;
+        ui.removeCallbacks(refreshRunnable);
+        ui.postDelayed(refreshRunnable, delayMs);
     }
 
     private boolean isRunning(Map<String, String> map) {
@@ -658,6 +675,7 @@ public final class FixActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        resumed = false;
         ui.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
